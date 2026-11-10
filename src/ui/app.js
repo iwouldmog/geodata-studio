@@ -1409,8 +1409,15 @@ var App = (function () {
     });
     if (state.files.length) {
       a.value = prevA && fileById(prevA) ? prevA : state.files[0].id;
-      var other = state.files.filter(function (f) { return String(f.id) !== a.value; })[0];
-      b.value = prevB && fileById(prevB) ? prevB : (other ? other.id : state.files[0].id);
+      // B falls back to A (or to a file of the other kind) while nothing better is loaded;
+      // once a comparable file arrives, move B onto it, since both pairings are refused.
+      var fa = fileById(parseInt(a.value, 10));
+      var others = state.files.filter(function (f) { return String(f.id) !== a.value; });
+      var same = others.filter(function (f) { return f.kind === fa.kind; })[0];
+      var other = same || others[0];
+      var fb = prevB ? fileById(prevB) : null;
+      var keepB = fb && (fb !== fa || !other) && (fb.kind === fa.kind || !same);
+      b.value = keepB ? prevB : (other ? other.id : state.files[0].id);
       state.cmp.a = parseInt(a.value, 10);
       state.cmp.b = parseInt(b.value, 10);
     }
