@@ -13,7 +13,7 @@ and is ignored — and it never contacts anything else, least of all with your
 data. Check the network panel, or save the page and pull the ethernet cable.
 Loading a 300,000-entry category is a local operation.
 
-It is a **single self-contained HTML file** (~240 KB, no dependencies, no CDN,
+It is a **single self-contained HTML file** (~300 KB, no dependencies, no CDN,
 no analytics). Save the page and it keeps working offline, or build it yourself:
 
 ```bash
@@ -126,30 +126,61 @@ step in the build recipe. A missing name, a category including itself, and a cyc
 imported files are reported per line and skipped. A text file made only of `include:` lines
 takes its kind from the other files dropped with it, or else from the open file.
 
+**Exclude.** `exclude:NAME` in the same places takes a category's entries out of what the text
+adds, wherever the line stands in it. It accepts the same `@cn` / `@-ads` filters as
+`include:`. To thin out a category that already exists, use *Subtract category...* in its ⋯
+menu, which can also take the other category from another open file. Both are applied once and
+do not follow later edits.
+
+- *geoip* — subtracts address space: `10.0.0.0/8` minus `10.0.0.0/9` leaves `10.128.0.0/9`.
+  Blocks that are not touched stay exactly as written. `reverse_match` is refused on either side.
+- *geosite* — removes rules with the same type and value, whatever their `@attributes`. A switch
+  also removes narrower rules the excluded ones cover (`domain:x.com` covers `full:a.x.com`,
+  `keyword:ads` covers `domain:ads.com`). A `regexp:` only ever matches literally.
+
+A `.dat` has no negative rules, so `domain:google.com` minus `full:mail.google.com` cannot be
+written. The broader rule is kept, neither widened nor dropped, and the dialog says which rules
+still match something you excluded. That check covers excluded `domain:` and `full:` rules; overlap
+with an excluded `keyword:` or `regexp:` is not reported.
+
 **Merge.** Select two or more categories, hit *Merge*: they are concatenated, deduplicated
 and optimized in one step — for geoip that means tangential CIDRs across the sources collapse
 into single larger blocks. Mixing a `reverse_match` category with a normal one is refused:
 "everything except A" unioned with "B" has no single-category form, and merging anyway would
 silently re-read one side's entries as exclusions.
 
-**Compare.** Pick two files of the same kind and get a per-category table (only in A, only in
-B, changed, identical) plus a drill-down diff list. Two modes:
+**Compare.** Two to six sides, each a whole file, one category, or several categories read as one
+combined set. Sides may come from the same file. Results update as you change them.
 
-- **Exact entries** — set difference over entries. Answers *which lines changed*.
-- **IP coverage** (geoip) — compares the address space each side actually covers, so
-  `10.0.0.0/8` on one side and 256 `/16`s on the other compare as equal. Answers *which
-  addresses changed*.
+- Whole files are paired by category name, in a table you can filter, sort and narrow to
+  differences. A category missing on one side can be paired with one of another name.
+- As soon as one side has categories picked, the sides are compared directly, and a side left on
+  *all* means everything in that file combined.
 
-A category whose `reverse_match` differs between the two sides is reported as changed even
-when both hold the same ranges. If a file uses one category name twice, only the first copy
-is compared — the same one xray resolves to — and the count of shadowed copies is reported.
+The entries are split into *only in A*, *shared*, *only in B*, and *changed*: the same geosite rule
+with different `@attributes`. With three or more sides each row shows which of them hold it, and
+*in* / *not in* buttons narrow the list, for example to what is in A but not in B. The filter box
+takes the same syntax as Browse.
 
-From the diff you can *Add B-only to A*, *Remove A-only from A*, *Make A match B*, spin the
-difference off into its own category, or export it as a `+`/`-` text file. All of it lands in
-file A's undo stack. In **exact** mode these operate on entries and nothing else, so
-*Make A match B* leaves no residual diff; in **coverage** mode the result is rebuilt from
-address ranges and re-aggregated, with entries xray cannot route on carried across untouched
-(they took no part in the coverage math, so they are not "differences").
+Two modes:
+
+- **Exact entries** — answers *which lines changed*. Geosite always uses this, literally:
+  `domain:x.com` and `full:a.x.com` are two different entries.
+- **IP coverage** (geoip) — compares the addresses each side matches, so `10.0.0.0/8` and 256
+  `/16`s are equal. A `reverse_match` category counts as everything except its ranges, per address
+  family, as in xray.
+
+In exact mode a category whose `reverse_match` differs is flagged even when the ranges agree. If a
+file uses one category name twice, only the first copy is compared, the one xray resolves to; the
+name is marked `*`.
+
+Any side can be edited using any other: copy entries over, remove them, or make the whole category
+match. Copy and remove apply to the selected rows, or to every listed row when none are selected.
+*Sync all* does it for every listed category in one undo step, and deletes categories only if you
+tick that. The listed entries can also become a new category or a marked `.txt`. A side that
+combines several categories can have entries removed but not added. Writing in coverage mode
+rebuilds the category from address ranges; entries xray cannot route on are carried across
+untouched.
 
 **Export.** Whole file as `.dat`, selected categories as a subset `.dat`, any category as
 `.txt`, or everything as one annotated `.txt`.
@@ -188,9 +219,9 @@ message GeoSite { string code = 1; repeated Domain domain = 2; }
 
 | key | action |
 | --- | --- |
-| ⌘/ctrl F | focus the filter box |
+| ⌘/ctrl F | focus the filter box of the open tab |
 | ⌘/ctrl Z, ⌘/ctrl ⇧ Z | undo / redo (per file) |
-| Delete / Backspace | delete selected entries |
+| Delete / Backspace | delete selected entries (Browse) |
 | Escape | clear selection, close dialog, clear the filter box |
 | click / ⌘-click / shift-click | select, toggle, range-select entries |
 
@@ -201,10 +232,11 @@ src/lib/proto.js     minimal protobuf reader/writer (ASCII fast path for strings
 src/lib/cidr.js      IP parse/format, range algebra, CIDR aggregation
 src/lib/geodat.js    geoip.dat / geosite.dat codec + kind sniffing
 src/lib/textfmt.js   text <-> category, v2fly domain-list syntax
-src/lib/model.js     immutable category edits: pick, concat, dedupe, fold, optimize, sort
-src/lib/diff.js      file and category diffs, exact and coverage
+src/lib/model.js     immutable category edits: pick, concat, dedupe, fold, subtract, optimize, sort
+src/lib/diff.js      two-way diffs, N-way comparison, and writing results back
 src/lib/jobs.js      job table shared by the worker and the inline fallback
 src/ui/vlist.js      fixed-height virtual list (handles >4M px of virtual scroll)
+src/ui/compare.js    the Compare tab
 src/ui/app.js        application
 src/ui/pipeline.js   pipeline bar - dormant unless geodata-build's bridge is serving the page
 build.js             inlines everything into dist/geodata-studio.html
@@ -228,6 +260,7 @@ for t in test/*.test.js; do node "$t" || break; done   # the suite CI runs
 
 node test/cidr-deep.test.js                # 113 checks: CIDR layer vs an independent BigInt model
 node test/regress.test.js                  # 60 checks: fold/dedupe/diff/codec/include regressions
+node test/compare.test.js                  # N-way compare, write-back, subtract, exclude:
 node test/cidr.test.js                     # aggregation/subtract/intersect vs brute-force bitmaps
 node test/ops.test.js                      # optimize, diff, merge, text round trips
 node test/roundtrip.test.js [file.dat...]  # parse -> write byte-identity; defaults to test/fixtures/

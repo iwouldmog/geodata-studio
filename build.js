@@ -14,7 +14,7 @@ const LIBS = [
   'src/lib/diff.js',
   'src/lib/jobs.js'
 ];
-const UI = ['src/ui/vlist.js', 'src/ui/app.js', 'src/ui/pipeline.js'];
+const UI = ['src/ui/vlist.js', 'src/ui/compare.js', 'src/ui/app.js', 'src/ui/pipeline.js'];
 
 const WORKER_GLUE = `
 /* --- worker glue --- */

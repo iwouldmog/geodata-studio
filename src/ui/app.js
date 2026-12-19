@@ -163,11 +163,10 @@ var App = (function () {
     typeFilter: -1,
     famFilter: 0,
     hideEmpty: true,
-    focusUid: null,
-    cmp: { a: null, b: null, mode: 'exact', rows: null, openName: null, detail: null, side: 'both' }
+    focusUid: null
   };
   var uiState = new Map();
-  var list = null, cmpList = null;
+  var list = null, compare = null;
 
   function activeFile() {
     for (var i = 0; i < state.files.length; i++) if (state.files[i].id === state.activeId) return state.files[i];
@@ -220,7 +219,7 @@ var App = (function () {
     var f = { id: ++fileSeq, name: name, kind: kind, cats: cats, dirty: false, undo: [], redo: [], size: size || 0 };
     state.files.push(f);
     setActive(f);
-    renderFiles(); refreshList(); renderCmpPickers();
+    renderFiles(); refreshList(); invalidateCmp();
     return f;
   }
 
@@ -260,21 +259,25 @@ var App = (function () {
     renderFiles(); refreshList(); renderInfo();
     if (msg) toast(msg);
   }
-  function invalidateCmp() { state.cmp.rows = null; state.cmp.detail = null; }
+  function invalidateCmp() { if (compare) compare.changed(); }
 
 
   function filterSpec() {
     var f = activeFile();
-    var q = state.query.trim();
-    var spec = { active: false, q: q.toLowerCase(), re: null, type: state.typeFilter, fam: state.famFilter, prefix: -1, range: null, octets: null, v6q: null };
-    if (state.typeFilter !== -1 || state.famFilter) spec.active = true;
+    return makeSpec(f ? f.kind : null, state.query, state.typeFilter, state.famFilter);
+  }
+
+  function makeSpec(kind, query, type, fam) {
+    var q = query.trim();
+    var spec = { active: false, q: q.toLowerCase(), re: null, type: type, fam: fam, prefix: -1, range: null, octets: null, v6q: null };
+    if (type !== -1 || fam) spec.active = true;
     if (!q) { spec.sig = sig(spec); return spec; }
     spec.active = true;
 
     if (q.length > 2 && q.charAt(0) === '/' && q.charAt(q.length - 1) === '/') {
       try { spec.re = new RegExp(q.slice(1, -1), 'i'); spec.q = ''; } catch (e) { spec.re = null; }
     }
-    if (f && f.kind === 'geoip' && !spec.re) {
+    if (kind === 'geoip' && !spec.re) {
       if (/^\/\d{1,3}$/.test(q)) { spec.prefix = parseInt(q.slice(1), 10); spec.q = ''; }
       else if (q.indexOf('/') > 0) {
         var tmp = new Uint8Array(16), r = Cidr.parse(q, tmp, 0);
@@ -300,9 +303,11 @@ var App = (function () {
       if (cat._fsig === spec.sig) continue;
       cat._fsig = spec.sig;
       if (!spec.active) { cat._f = null; continue; }
-      cat._f = cat.kind === 'geoip' ? filterIp(cat, spec) : filterSite(cat, spec);
+      cat._f = filterCat(cat, spec);
     }
   }
+
+  function filterCat(cat, spec) { return cat.kind === 'geoip' ? filterIp(cat, spec) : filterSite(cat, spec); }
 
   function filterSite(cat, spec) {
     var out = [], n = cat.n, q = spec.q, re = spec.re, tf = spec.type, val = cat.val, type = cat.type, attrs = cat.attrs;
@@ -530,7 +535,7 @@ var App = (function () {
         state.files = state.files.filter(function (o) { return o !== f; });
         if (state.activeId === f.id) state.activeId = state.files.length ? state.files[0].id : null;
         invalidateCmp();
-        renderFiles(); refreshList(); renderCmpPickers(); renderInfo();
+        renderFiles(); refreshList(); renderInfo();
       };
       top.appendChild(x);
       d.appendChild(top);
@@ -712,6 +717,7 @@ var App = (function () {
       { label: 'Add entries...', run: function () { addEntriesModal(cat); } },
       { label: 'Optimize', hint: cat.kind === 'geoip' ? 'merge CIDRs' : 'dedupe + fold', run: function () { optimizeCats([cat]); } },
       { label: 'Sort entries', run: function () { sortCat(cat); } },
+      { label: 'Subtract category...', hint: cat.reverse ? 'not for reverse-match' : 'remove another\'s entries', disabled: !!cat.reverse, run: function () { subtractModal(cat); } },
       '-',
       { label: 'Rename...', run: function () { renameCat(cat); } },
       { label: 'Duplicate', run: function () { duplicateCat(cat); } },
@@ -1075,12 +1081,109 @@ var App = (function () {
   }
 
 
+  /* Checkbox list over a file's categories; keeps `chosen` (uids) up to date. */
+  function catPicker(b, cats, chosen, onChange) {
+    var top = el('div', 'pick-top'), q = el('input', 'inp sm'), box = el('div', 'pick'), info = el('span', 'dim');
+    q.placeholder = 'Filter categories';
+    top.appendChild(q); top.appendChild(info);
+    b.appendChild(top); b.appendChild(box);
+    function count() { info.textContent = chosen.size ? chosen.size + ' selected' : ''; }
+    function draw() {
+      var v = q.value.trim().toLowerCase();
+      box.innerHTML = '';
+      cats.forEach(function (c) {
+        if (v && c.name.toLowerCase().indexOf(v) < 0) return;
+        var l = check('', c.name, chosen.has(c.uid));
+        l.firstChild.removeAttribute('id');
+        l.appendChild(el('span', 'dim', fmtN(c.n) + (c.reverse ? ' · reverse' : '')));
+        l.firstChild.onchange = function () {
+          if (this.checked) chosen.add(c.uid); else chosen.delete(c.uid);
+          count();
+          if (onChange) onChange();
+        };
+        box.appendChild(l);
+      });
+      if (!box.firstChild) box.appendChild(el('div', 'empty', 'No categories.'));
+    }
+    q.oninput = draw;
+    draw(); count();
+  }
+
+  /* What a subtraction left behind, in words. */
+  function subNotes(r) {
+    var out = [];
+    if (r.covered) out.push(fmtN(r.covered) + ' narrower rule' + (r.covered === 1 ? ' is' : 's are') + ' covered by what you exclude but not listed there, so ' + (r.covered === 1 ? 'it stays.' : 'they stay.'));
+    if (r.partial) {
+      out.push(fmtN(r.partial) + ' broader rule' + (r.partial === 1 ? ' stays and still matches' : 's stay and still match') +
+        ' some excluded hosts, because a .dat has no negative rules. For example ' + r.samples[0].rule + ' still matches ' + r.samples[0].hit + '.');
+    }
+    return out;
+  }
+
+  function subtractModal(cat) {
+    var f = activeFile(), chosen = new Set(), src = f, run = 0, ready = null;
+    var files = state.files.filter(function (x) { return x.kind === f.kind; });
+    modal({
+      title: 'Subtract from ' + cat.name,
+      build: function (b) {
+        b.appendChild(el('p', 'note', f.kind === 'geoip'
+          ? 'Takes the addresses of other categories out of ' + cat.name + ', splitting blocks where needed. Applied once; later edits to those categories are not followed.'
+          : 'Takes the rules of other categories out of ' + cat.name + '. Applied once; later edits to those categories are not followed.'));
+        var holder = el('div'), stat = el('div', 'sub-stat'), cov = check('st-cov', 'Also remove narrower rules they cover (domain:x.com covers full:a.x.com)', false);
+        if (files.length > 1) {
+          var s = el('select', 'inp');
+          files.forEach(function (x) { var o = el('option', null, x.name); o.value = x.id; s.appendChild(o); });
+          s.value = f.id;
+          s.onchange = function () { src = fileById(parseInt(s.value, 10)); chosen.clear(); fill(); preview(); };
+          b.appendChild(el('label', 'lbl', 'Categories from'));
+          b.appendChild(s);
+          holder.style.marginTop = '8px';
+        }
+        b.appendChild(holder);
+        if (f.kind === 'geosite') b.appendChild(cov);
+        b.appendChild(stat);
+        cov.firstChild.onchange = preview;
+        function fill() { holder.innerHTML = ''; catPicker(holder, src.cats.filter(function (c) { return c !== cat; }), chosen, preview); }
+        function preview() {
+          var my = ++run;
+          ready = null;
+          stat.textContent = '';
+          if (!chosen.size) return;
+          var rem = src.cats.filter(function (c) { return chosen.has(c.uid); });
+          runJob('subtract', { cat: strip(cat), rem: rem.map(strip), opts: { covered: cov.firstChild.checked } }).then(function (res) {
+            if (my !== run) return;
+            ready = { res: res, names: rem.map(function (c) { return c.name; }) };
+            stat.appendChild(el('div', res.removed ? 'good' : 'dim', res.removed
+              ? (f.kind === 'geoip' ? 'Changes ' : 'Removes ') + fmtN(res.removed) + ' of ' + fmtN(cat.n) + ' entries, leaving ' + fmtN(res.cat.n) + '.'
+              : 'Nothing to remove.'));
+            subNotes(res).forEach(function (m) { stat.appendChild(el('div', 'warn', m)); });
+          }).catch(function (e) { if (my === run) stat.appendChild(el('div', 'bad', e.message)); });
+        }
+        fill();
+      },
+      actions: [
+        { label: 'Cancel', run: function (c) { c(); } },
+        {
+          label: 'Subtract', primary: true, run: function (close) {
+            if (!ready) { toast(chosen.size ? 'Still working that out' : 'Select a category to subtract', 'err'); return; }
+            if (!ready.res.removed) { toast('Nothing to remove', 'err'); return; }
+            if (f.cats.indexOf(cat) < 0) { close(); toast(cat.name + ' changed meanwhile — nothing removed', 'err'); return; }
+            close();
+            var r = ready;
+            applyEdit(f, cat, 'subtract ' + r.names.join(', ') + ' from ' + cat.name, function () { return r.res.cat; });
+            toast(cat.name + ': ' + fmtN(cat.n) + ' → ' + fmtN(r.res.cat.n) + ' entries');
+          }
+        }
+      ]
+    });
+  }
+
   function catResolver(f, self) {
-    return function (name) {
+    return function (name, verb) {
       var key = name.toUpperCase();
       for (var i = 0; i < f.cats.length; i++) {
         if (f.cats[i].name.toUpperCase() !== key) continue;
-        if (f.cats[i] === self) return 'a category cannot include itself';
+        if (f.cats[i] === self && verb !== 'exclude') return 'a category cannot include itself';
         return f.cats[i];
       }
       return null;
@@ -1145,22 +1248,27 @@ var App = (function () {
           b.appendChild(nm);
         }
         b.appendChild(el('label', 'lbl', o.kind === 'geoip'
-          ? 'CIDRs or IPs, one per line (include:NAME copies in another category)'
-          : 'Rules, one per line (full: / domain: / keyword: / regexp:, bare value = domain:, include:NAME copies in another category)'));
+          ? 'CIDRs or IPs, one per line (include:NAME copies in another category, exclude:NAME takes its addresses out)'
+          : 'Rules, one per line (full: / domain: / keyword: / regexp:, bare value = domain:, include:NAME copies in another category, exclude:NAME takes its rules out)'));
         var ta = el('textarea', 'inp mono');
         ta.rows = 12;
         ta.placeholder = o.kind === 'geoip'
-          ? '1.0.0.0/24\n8.8.8.8\n2001:db8::/32\ninclude:whitelist'
-          : 'example.com\nfull:www.example.com @ads\nkeyword:tracker\nregexp:^ads[0-9]+\\.\ninclude:google @-ads';
+          ? '1.0.0.0/24\n8.8.8.8\n2001:db8::/32\ninclude:whitelist\nexclude:private'
+          : 'example.com\nfull:www.example.com @ads\nkeyword:tracker\nregexp:^ads[0-9]+\\.\ninclude:google @-ads\nexclude:category-ads';
         b.appendChild(ta);
         var stat = el('div', 'parse-stat');
         b.appendChild(stat);
         b.appendChild(check('ae-opt', o.kind === 'geoip' ? 'Optimize (merge CIDRs) after adding' : 'Deduplicate after adding', true));
+        var cov = check('ae-cov', 'exclude: also takes out narrower rules the excluded category covers', false);
+        cov.hidden = true;
+        b.appendChild(cov);
+        cov.firstChild.onchange = function () { ta.oninput(); };
         var t = null;
         ta.oninput = function () {
           clearTimeout(t);
           t = setTimeout(function () {
-            var res = TextFmt.parse(o.kind, ta.value, o.resolve);
+            var res = TextFmt.parse(o.kind, ta.value, o.resolve, { covered: cov.firstChild.checked });
+            cov.hidden = o.kind === 'geoip' || !res.excluded.length;
             stat.innerHTML = '';
             stat.appendChild(el('span', 'good', fmtN(res.n) + ' valid'));
             if (res.included && res.included.length) {
@@ -1168,6 +1276,10 @@ var App = (function () {
                 return fmtN(x.n) + ' from ' + x.name;
               }).join(', ')));
             }
+            res.excluded.forEach(function (x) {
+              stat.appendChild(el('span', null, fmtN(x.n) + ' taken out by ' + x.name));
+              subNotes(x).forEach(function (m) { stat.appendChild(el('div', 'errs', m)); });
+            });
             if (res.errors.length) {
               stat.appendChild(el('span', 'bad', fmtN(res.errors.length) + ' rejected'));
               var d = el('div', 'errs');
@@ -1186,8 +1298,13 @@ var App = (function () {
         { label: 'Cancel', run: function (c) { c(); } },
         {
           label: o.submit, primary: true, run: function (close, body) {
-            var res = TextFmt.parse(o.kind, body._ta.value, o.resolve);
-            if (!res.n) { toast('Nothing valid to add', 'err'); return; }
+            var res = TextFmt.parse(o.kind, body._ta.value, o.resolve, { covered: $('#ae-cov', body).checked });
+            if (!res.n) {
+              toast(res.excluded.length
+                ? 'Nothing is left to add. exclude: only thins out what this text adds; to take entries out of an existing category, use Subtract category... in its ⋯ menu'
+                : 'Nothing valid to add', 'err');
+              return;
+            }
             var opts = { optimize: $('#ae-opt', body).checked, fold: false };
             close();
             o.onOk(res, opts, body._nm ? body._nm.value.trim() : null);
@@ -1248,7 +1365,7 @@ var App = (function () {
     });
     return chain.then(function () {
       if (texts.length) importTexts(texts);
-      bs.end(); renderCmpPickers();
+      bs.end();
     });
   }
 
@@ -1274,14 +1391,14 @@ var App = (function () {
     function parsed(it) {
       if (it.res) return it.res;
       it.busy = true;
-      it.res = TextFmt.parse(it.kind, it.text, function (name) {
+      it.res = TextFmt.parse(it.kind, it.text, function (name, verb) {
         var key = name.toUpperCase();
         for (var i = 0; i < items.length; i++) {
           if (items[i].kind !== it.kind || items[i].name !== key) continue;
-          return items[i].busy ? 'include:' + name + ' loops back to a file that includes it' : parsed(items[i]);
+          return items[i].busy ? verb + ':' + name + ' loops back to a file that refers to it' : parsed(items[i]);
         }
         var f = activeFile();
-        return f && f.kind === it.kind ? catResolver(f)(name) : null;
+        return f && f.kind === it.kind ? catResolver(f)(name, verb) : null;
       });
       it.res.name = it.name;
       it.busy = false;
@@ -1306,6 +1423,10 @@ var App = (function () {
       addFile(file.name, kind, [cat2], file.size);
       toast('Imported ' + file.name + ' as a new ' + kind + ' file');
     }
+    (res.excluded || []).forEach(function (x) {
+      var notes = subNotes(x);
+      if (notes.length) toast(file.name + ', exclude:' + x.name + ': ' + notes.join(' '), 'warn');
+    });
     if (res.errors.length) {
       toast(fmtN(res.errors.length) + ' line' + (res.errors.length === 1 ? '' : 's') + ' in ' + file.name +
         ' rejected — first: ' + res.errors[0].msg, 'warn');
@@ -1396,265 +1517,6 @@ var App = (function () {
   }
 
 
-  function renderCmpPickers() {
-    var a = $('#cmp-a'), b = $('#cmp-b');
-    var prevA = state.cmp.a, prevB = state.cmp.b;
-    [a, b].forEach(function (sel) {
-      sel.innerHTML = '';
-      state.files.forEach(function (f) {
-        var o = el('option', null, f.name + '  [' + f.kind + ']');
-        o.value = f.id;
-        sel.appendChild(o);
-      });
-    });
-    if (state.files.length) {
-      a.value = prevA && fileById(prevA) ? prevA : state.files[0].id;
-      // B falls back to A (or to a file of the other kind) while nothing better is loaded;
-      // once a comparable file arrives, move B onto it, since both pairings are refused.
-      var fa = fileById(parseInt(a.value, 10));
-      var others = state.files.filter(function (f) { return String(f.id) !== a.value; });
-      var same = others.filter(function (f) { return f.kind === fa.kind; })[0];
-      var other = same || others[0];
-      var fb = prevB ? fileById(prevB) : null;
-      var keepB = fb && (fb !== fa || !other) && (fb.kind === fa.kind || !same);
-      b.value = keepB ? prevB : (other ? other.id : state.files[0].id);
-      state.cmp.a = parseInt(a.value, 10);
-      state.cmp.b = parseInt(b.value, 10);
-    }
-    var f = fileById(state.cmp.a);
-    $('#cmp-mode').disabled = !f || f.kind !== 'geoip';
-    if (f && f.kind !== 'geoip') { $('#cmp-mode').value = 'exact'; state.cmp.mode = 'exact'; }
-  }
-
-  function runCompare(reopenName) {
-    var A = fileById(state.cmp.a), B = fileById(state.cmp.b);
-    if (!A || !B) { toast('Load two files first', 'err'); return; }
-    if (A === B) { toast('Pick two different files', 'err'); return; }
-    if (A.kind !== B.kind) { toast('Cannot compare ' + A.kind + ' with ' + B.kind, 'err'); return; }
-    var bs = busy('Comparing ' + A.name + ' with ' + B.name + '...');
-    runJob('fileDiff', { a: A.cats.map(strip), b: B.cats.map(strip), mode: state.cmp.mode }).then(function (res) {
-      bs.end();
-      state.cmp.rows = res.rows;
-      state.cmp.detail = null;
-      state.cmp.openName = null;
-      renderCmpTable();
-      var dup = res.rows.filter(function (r) { return r.dupA || r.dupB; });
-      if (dup.length) {
-        toast(dup.length + ' category name' + (dup.length === 1 ? ' is' : 's are') + ' used more than once — like xray, only the first copy of each is compared', 'warn');
-      }
-      if (reopenName) openCmpDetail(reopenName);
-    }).catch(function (e) { bs.end(); toast('Compare failed: ' + e.message, 'err'); });
-  }
-
-  function renderCmpTable() {
-    var box = $('#cmp-cats');
-    box.innerHTML = '';
-    var rowsD = state.cmp.rows;
-    if (!rowsD) { box.appendChild(el('div', 'empty', 'Pick two files and press Compare.')); return; }
-    var onlyDiff = $('#cmp-only-diff').checked;
-    var A = fileById(state.cmp.a), B = fileById(state.cmp.b);
-    var head = el('div', 'cmp-row head');
-    ['Category', A.name, B.name, 'only A', 'only B', ''].forEach(function (h, i) {
-      head.appendChild(el('span', 'c' + i, h));
-    });
-    box.appendChild(head);
-    var shown = 0, changed = 0, added = 0, removed = 0;
-    rowsD.forEach(function (r) {
-      if (r.status !== 'same') changed++;
-      if (r.status === 'added') added++;
-      if (r.status === 'removed') removed++;
-      if (onlyDiff && r.status === 'same') return;
-      if (shown++ > 3000) return;
-      var d = el('div', 'cmp-row ' + r.status + (state.cmp.openName === r.name ? ' on' : ''));
-      d.appendChild(el('span', 'c0', r.name));
-      d.appendChild(el('span', 'c1', r.na < 0 ? '—' : fmtN(r.na)));
-      d.appendChild(el('span', 'c2', r.nb < 0 ? '—' : fmtN(r.nb)));
-      d.appendChild(el('span', 'c3 del', r.onlyA ? '-' + fmtN(r.onlyA) : ''));
-      d.appendChild(el('span', 'c4 add', r.onlyB ? '+' + fmtN(r.onlyB) : ''));
-      var tag = el('span', 'c5 tag', r.status === 'same' ? 'identical' : r.status);
-      if (r.reverseChanged) { tag.textContent = 'reverse'; tag.title = 'the same ranges, but reverse_match differs — the category means the opposite on one side'; }
-      else if (r.dupA || r.dupB) tag.title = 'this name appears more than once; only the first copy is compared';
-      d.appendChild(tag);
-      d.onclick = function () { openCmpDetail(r.name); };
-      box.appendChild(d);
-    });
-    if (shown > 3000) box.appendChild(el('div', 'empty', 'Showing the first 3000 rows.'));
-    $('#cmp-summary').textContent = rowsD.length + ' categories · ' + changed + ' differ · ' +
-      added + ' only in B · ' + removed + ' only in A';
-  }
-
-  function findCat(f, name) {
-    for (var i = 0; i < f.cats.length; i++) if (f.cats[i].name.toUpperCase() === name.toUpperCase()) return f.cats[i];
-    return null;
-  }
-
-  function openCmpDetail(name) {
-    var A = fileById(state.cmp.a), B = fileById(state.cmp.b);
-    var ca = findCat(A, name), cb = findCat(B, name);
-    state.cmp.openName = name;
-    renderCmpTable();
-    var bs = busy('Diffing ' + name + '...');
-    runJob('catDiff', { a: ca ? strip(ca) : null, b: cb ? strip(cb) : null, mode: state.cmp.mode }).then(function (res) {
-      bs.end();
-      state.cmp.detail = { name: name, onlyA: res.onlyA, onlyB: res.onlyB, common: res.common, unit: res.unit, reverseChanged: res.reverseChanged };
-      renderCmpDetail();
-    }).catch(function (e) { bs.end(); toast(e.message, 'err'); });
-  }
-
-  function cmpDetailRows() {
-    var d = state.cmp.detail;
-    if (!d) return 0;
-    var side = state.cmp.side;
-    return (side === 'b' ? 0 : d.onlyA.n) + (side === 'a' ? 0 : d.onlyB.n);
-  }
-
-  function renderCmpDetail() {
-    var d = state.cmp.detail;
-    var head = $('#cmp-detail-head');
-    head.innerHTML = '';
-    if (!d) { $('#cmp-detail-head').appendChild(el('div', 'empty', 'Select a category above to see what changed.')); cmpList.count = 0; cmpList.invalidate(); return; }
-    var A = fileById(state.cmp.a), B = fileById(state.cmp.b);
-    var title = el('div', 'cmp-dh');
-    title.appendChild(el('span', 'cmp-dt', d.name));
-    title.appendChild(el('span', 'del', '-' + fmtN(d.onlyA.n) + ' only in A'));
-    title.appendChild(el('span', 'add', '+' + fmtN(d.onlyB.n) + ' only in B'));
-    title.appendChild(el('span', 'dim', fmtN(d.common) + ' shared ' + (d.unit || 'entries')));
-    if (d.reverseChanged) title.appendChild(el('span', 'del', 'reverse_match differs'));
-    head.appendChild(title);
-
-    var acts = el('div', 'cmp-acts');
-    function ab(label, hint, fn, disabled) {
-      var b = el('button', 'btn sm', label);
-      b.title = hint || '';
-      b.disabled = !!disabled;
-      b.onclick = fn;
-      acts.appendChild(b);
-    }
-    var sideSel = el('select', 'inp sm');
-    [['both', 'Both sides'], ['a', 'Only in A'], ['b', 'Only in B']].forEach(function (o) {
-      var op = el('option', null, o[1]); op.value = o[0]; sideSel.appendChild(op);
-    });
-    sideSel.value = state.cmp.side;
-    sideSel.onchange = function () { state.cmp.side = sideSel.value; cmpList.count = cmpDetailRows(); cmpList.setCount(cmpDetailRows()); };
-    acts.appendChild(sideSel);
-
-    var addNote = (A.kind === 'geoip' && state.cmp.mode === 'coverage')
-      ? 'Append the entries that only B covers into A, then merge overlapping CIDRs'
-      : 'Append the entries that only B has into A, dropping exact duplicates';
-    ab('Add B-only to A', addNote, function () {
-      applyDiffToA('add');
-    }, !d.onlyB.n);
-    ab('Remove A-only from A', 'Delete the entries A has that B does not', function () {
-      applyDiffToA('remove');
-    }, !d.onlyA.n);
-    ab('Make A match B', 'Add B-only and remove A-only in one step', function () {
-      applyDiffToA('both');
-    }, !(d.onlyA.n || d.onlyB.n));
-    ab('New category from diff', 'Store the difference in A as its own category', function () {
-      var f = A;
-      var side = state.cmp.side === 'a' ? d.onlyA : state.cmp.side === 'b' ? d.onlyB : Model.concat([d.onlyA, d.onlyB], 'X', A.kind);
-      var cat = Model.withName(side, Model.uniqueName(f.cats, d.name + '-DIFF'));
-      cat.uid = ++uidSeq;
-      pushUndo(f, 'diff category ' + cat.name);
-      f.cats.push(cat);
-      setActive(f);
-      f.dirty = true;
-      renderFiles(); refreshList(); renderInfo();
-      toast('Created ' + cat.name + ' in ' + f.name);
-    });
-    ab('Export diff .txt', '', function () {
-      var lines = [];
-      lines.push('# ' + d.name + ': ' + A.name + ' vs ' + B.name + ' (' + state.cmp.mode + ')');
-      for (var i = 0; i < d.onlyA.n; i++) lines.push('-' + TextFmt.line(d.onlyA, i));
-      for (var j = 0; j < d.onlyB.n; j++) lines.push('+' + TextFmt.line(d.onlyB, j));
-      download(d.name.toLowerCase() + '-diff.txt', new Blob([lines.join('\n')], { type: 'text/plain' }));
-    });
-    head.appendChild(acts);
-    cmpList.setCount(cmpDetailRows());
-  }
-
-  function applyDiffToA(what) {
-    var d = state.cmp.detail;
-    var A = fileById(state.cmp.a), B = fileById(state.cmp.b);
-    var ca = findCat(A, d.name), cb = findCat(B, d.name);
-    if (!ca && (what === 'remove' || !cb)) return;
-    pushUndo(A, 'sync ' + d.name);
-    if (!ca) {
-      var nc = Model.shallow(cb);
-      nc.uid = ++uidSeq;
-      A.cats.push(nc);
-    } else {
-      var i = A.cats.indexOf(ca), out = ca;
-      if (what === 'remove' || what === 'both') {
-        if (A.kind === 'geoip' && state.cmp.mode === 'coverage') {
-          var ra = Cidr.toRanges(ca.ips, ca.pfx, ca.fam, ca.n);
-          var rd = Cidr.toRanges(d.onlyA.ips, d.onlyA.pfx, d.onlyA.fam, d.onlyA.n);
-          var p = Cidr.fromRanges(Cidr.subtract(ra.v4, rd.v4, 1), Cidr.subtract(ra.v6, rd.v6, 1n));
-          out = { kind: 'geoip', name: ca.name, n: p.n, ips: p.ips, pfx: p.pfx, fam: p.fam, reverse: ca.reverse, raw: null, bad: 0 };
-          if (ra.invalid.length) {
-            out = Model.withName(Model.concat([out, Model.pick(ca, ra.invalid)], ca.name, 'geoip'), ca.name);
-            out.reverse = ca.reverse;
-          }
-        } else {
-          var kill = new Set();
-          for (var k = 0; k < d.onlyA.n; k++) kill.add(Model.key(d.onlyA, k));
-          var keep = [];
-          for (var j = 0; j < out.n; j++) if (!kill.has(Model.key(out, j))) keep.push(j);
-          out = Model.pick(out, keep);
-        }
-      }
-      if (what === 'add' || what === 'both') {
-        out = Model.append(out, d.onlyB);
-        out = (A.kind === 'geoip' && state.cmp.mode === 'coverage')
-          ? Model.optimize(out, { fold: false }).cat
-          : Model.dedupe(out);
-      }
-      A.cats[i] = out;
-      A.cats[i].uid = ca.uid;
-    }
-    A.dirty = true;
-    invalidateCmp();
-    renderFiles();
-    if (state.activeId === A.id) refreshList();
-    toast('Updated ' + d.name + ' in ' + A.name + ' — undo available in Browse');
-    runCompare(d.name);
-  }
-
-  function createCmpRow() {
-    var d = el('div', 'row diff');
-    d.innerHTML = '<span class="mark"></span><span class="bdg"></span><span class="txt"></span><span class="sub"></span>';
-    return d;
-  }
-
-  function renderCmpRow(node, i) {
-    var d = state.cmp.detail;
-    if (!d) return;
-    var side = state.cmp.side;
-    var aN = side === 'b' ? 0 : d.onlyA.n;
-    var isA = i < aN;
-    var cat = isA ? d.onlyA : d.onlyB;
-    var idx = isA ? i : i - aN;
-    node.className = 'row diff ' + (isA ? 'da' : 'db');
-    node.children[0].textContent = isA ? '−' : '+';
-    if (cat.kind === 'geoip') {
-      var okd = Cidr.validAt(cat.pfx, cat.fam, idx);
-      node.children[1].className = 'bdg ' + (!okd ? 'tbad' : cat.fam[idx] === 6 ? 'tv6' : 'tv4');
-      node.children[1].textContent = !okd ? 'bad' : cat.fam[idx] === 6 ? 'v6' : 'v4';
-      node.children[2].textContent = Cidr.fmt(cat.ips, cat.pfx, cat.fam, idx, cat.raw);
-      var p = cat.pfx[idx];
-      node.children[3].textContent = cat.fam[idx] === 4
-        ? (p === 32 ? 'host' : fmtN(Math.pow(2, 32 - p)) + ' addrs') : '';
-    } else {
-      var t = cat.type[idx];
-      node.children[1].className = 'bdg ' + typeCls(t);
-      node.children[1].textContent = typeShort(t);
-      node.children[2].textContent = cat.val[idx];
-      var at = cat.attrs ? cat.attrs[idx] : null;
-      node.children[3].textContent = at ? at.map(function (a) { return '@' + a.k; }).join(' ') : '';
-    }
-  }
-
-
   function setTab(t) {
     state.tab = t;
     $('#pane-browse').hidden = t !== 'browse';
@@ -1662,7 +1524,7 @@ var App = (function () {
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
       b.classList.toggle('is-on', b.dataset.tab === t);
     });
-    if (t === 'compare') { renderCmpPickers(); if (!state.cmp.rows) renderCmpTable(); if (cmpList) cmpList.draw(); }
+    if (t === 'compare') compare.show();
     else if (list) list.draw();
   }
 
@@ -1671,7 +1533,16 @@ var App = (function () {
 
     list = new VList($('#list'), { rowHeight: 24, createRow: createRow, renderRow: renderRow });
     $('#list').addEventListener('click', onListClick);
-    cmpList = new VList($('#cmp-list'), { rowHeight: 24, createRow: createCmpRow, renderRow: renderCmpRow });
+    compare = Compare({
+      $: $, el: el, fmtN: fmtN, state: state, fileById: fileById,
+      toast: toast, modal: modal, check: check, busy: busy, catPicker: catPicker, download: download,
+      runJob: runJob, strip: strip, filterSpec: makeSpec, filterCat: filterCat,
+      typeCls: typeCls, typeShort: typeShort,
+      nextUid: function () { return ++uidSeq; },
+      forget: clearSelFor, pushUndo: pushUndo,
+      /* undo works on the active file, so make the one just written active */
+      wrote: function (f, msg) { if (f !== activeFile()) setActive(f); afterChange(msg); }
+    });
 
     $('#file-input').addEventListener('change', function (e) { handleFiles(e.target.files); e.target.value = ''; });
     $('#btn-import').onclick = function () { $('#file-input').click(); };
@@ -1734,22 +1605,15 @@ var App = (function () {
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
       b.onclick = function () { setTab(b.dataset.tab); };
     });
-    $('#cmp-a').onchange = function () { state.cmp.a = parseInt(this.value, 10); state.cmp.rows = null; renderCmpPickers(); renderCmpTable(); };
-    $('#cmp-b').onchange = function () { state.cmp.b = parseInt(this.value, 10); state.cmp.rows = null; renderCmpTable(); };
-    $('#cmp-mode').onchange = function () { state.cmp.mode = this.value; state.cmp.rows = null; renderCmpTable(); };
-    $('#cmp-run').onclick = function () { runCompare(); };
-    $('#cmp-only-diff').onchange = renderCmpTable;
-    $('#cmp-swap').onclick = function () {
-      var t = state.cmp.a; state.cmp.a = state.cmp.b; state.cmp.b = t;
-      $('#cmp-a').value = state.cmp.a; $('#cmp-b').value = state.cmp.b;
-      state.cmp.rows = null; state.cmp.detail = null;
-      renderCmpTable(); renderCmpDetail();
-    };
-
     document.addEventListener('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
       var typing = tag === 'input' || tag === 'textarea' || tag === 'select';
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        var box = $(state.tab !== 'compare' ? '#q' : $('#cmp-detail').hidden ? '#cmp-nameq' : '#cmp-q');
+        box.focus(); box.select();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         if (typing) return;
         e.preventDefault();
@@ -1757,6 +1621,7 @@ var App = (function () {
         return;
       }
       if (typing) return;
+      if (state.tab === 'compare') { if (e.key === 'Escape') compare.clearSel(); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selCount()) { e.preventDefault(); deleteSelectedEntries(); }
       } else if (e.key === 'Escape') {

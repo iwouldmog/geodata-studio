@@ -218,6 +218,113 @@ var Model = (function () {
     return missing;
   }
 
+  function afterDots(v, fn) {
+    for (var p = v.indexOf('.'); p > 0; p = v.indexOf('.', p + 1)) if (fn(v.slice(p + 1))) return true;
+    return false;
+  }
+
+  /* Which rules does `rem` match everything of? Case-sensitive like xray, and
+     blind to @attributes, which do not change what a rule matches. A regexp:
+     or unknown type neither covers nor is covered. */
+  function coverTest(rem) {
+    var full = new Set(), domains = new Set(), keywords = [];
+    for (var i = 0; i < rem.n; i++) {
+      if (rem.type[i] === 3) full.add(rem.val[i]);
+      else if (rem.type[i] === 2) domains.add(rem.val[i]);
+      else if (rem.type[i] === 0 && rem.val[i]) keywords.push(rem.val[i]);
+    }
+    return function (t, v) {
+      if (t !== 0 && t !== 2 && t !== 3) return false;
+      if (t === 3 && full.has(v)) return true;
+      if (t !== 0 && (domains.has(v) || afterDots(v, function (p) { return domains.has(p); }))) return true;
+      for (var k = 0; k < keywords.length; k++) if (v.indexOf(keywords[k]) >= 0) return true;
+      return false;
+    };
+  }
+
+  /* Takes the rules of `rem` out of `cat`. By default only the same type and
+     value goes; opts.covered also drops narrower rules `rem` matches entirely.
+     There is no negative rule in a .dat, so a kept rule that is broader than
+     something in `rem` goes on matching it: those are counted in `partial`. */
+  function subtractSite(cat, rem, opts) {
+    var kill = new Set(), hosts = [], under = new Map(), i, k;
+    for (i = 0; i < rem.n; i++) {
+      kill.add(rem.type[i] + '\u0000' + rem.val[i]);
+      if (rem.type[i] !== 2 && rem.type[i] !== 3) continue;
+      hosts.push(i);
+      if (!under.has(rem.val[i])) under.set(rem.val[i], i);
+    }
+    hosts.forEach(function (h) {
+      afterDots(rem.val[h], function (p) { if (!under.has(p)) under.set(p, h); return false; });
+    });
+    var covers = coverTest(rem), keep = [], covered = 0, partial = 0, samples = [];
+    for (i = 0; i < cat.n; i++) {
+      var t = cat.type[i], v = cat.val[i], by = -1;
+      if (kill.has(t + '\u0000' + v)) continue;
+      if (covers(t, v)) {
+        if (opts.covered) continue;
+        covered++;
+        keep.push(i);
+        continue;
+      }
+      keep.push(i);
+      if (t === 2) by = under.has(v) ? under.get(v) : -1;
+      else if (t === 0 || t === 1) {
+        var re = null;
+        if (t === 1) { try { re = new RegExp(v); } catch (e) { continue; } }
+        for (k = 0; k < hosts.length && by < 0; k++) {
+          var h = rem.val[hosts[k]];
+          if (re ? re.test(h) : h.indexOf(v) >= 0) by = hosts[k];
+        }
+      }
+      if (by < 0) continue;
+      partial++;
+      if (samples.length < 5) samples.push({ rule: TextFmt.siteLine(cat, i), hit: TextFmt.siteLine(rem, by) });
+    }
+    return {
+      cat: keep.length === cat.n ? cat : pick(cat, keep),
+      removed: cat.n - keep.length, covered: covered, partial: partial, samples: samples
+    };
+  }
+
+  /* Address-space subtraction that leaves every block `rem` does not touch
+     exactly as it was written. */
+  function subtractIp(cat, rem) {
+    var r = Cidr.toRanges(rem.ips, rem.pfx, rem.fam, rem.n), dead = new Set(), out = [], run = [], hit = 0, i;
+    r.invalid.forEach(function (x) { dead.add(ipKey(rem, x)); });
+    function flush() { if (run.length) { out.push(pick(cat, run)); run = []; } }
+    for (i = 0; i < cat.n; i++) {
+      var e = Cidr.entryRange(cat.ips, cat.pfx, cat.fam, i);
+      if (!e) { if (dead.has(ipKey(cat, i))) hit++; else run.push(i); continue; }
+      var list = e.fam === 4 ? r.v4 : r.v6, lo = 0, hi = list.length / 2;
+      while (lo < hi) { var mid = (lo + hi) >> 1; if (list[mid * 2 + 1] < e.s) lo = mid + 1; else hi = mid; }
+      if (lo * 2 >= list.length || list[lo * 2] > e.e) { run.push(i); continue; }
+      hit++;
+      flush();
+      var cut = [];
+      for (var q = lo * 2; q < list.length && list[q] <= e.e; q += 2) cut.push(list[q], list[q + 1]);
+      var one = e.fam === 4 ? 1 : 1n, left = Cidr.subtract([e.s, e.e], cut, one);
+      if (!left.length) continue;
+      var p = e.fam === 4 ? Cidr.fromRanges(left, []) : Cidr.fromRanges([], left);
+      out.push({ kind: 'geoip', name: cat.name, n: p.n, ips: p.ips, pfx: p.pfx, fam: p.fam, reverse: cat.reverse, raw: null, bad: 0 });
+    }
+    flush();
+    if (!hit) return { cat: cat, removed: 0, covered: 0, partial: 0, samples: [] };
+    var res = out.length ? concat(out, cat.name, 'geoip') : emptyCat('geoip', cat.name);
+    res.reverse = cat.reverse;
+    return { cat: res, removed: hit, covered: 0, partial: 0, samples: [] };
+  }
+
+  function subtract(cat, rem, opts) {
+    if (cat.kind !== rem.kind) throw new Error('cannot subtract ' + rem.kind + ' from ' + cat.kind);
+    if (cat.kind === 'geosite') return subtractSite(cat, rem, opts || {});
+    if (cat.reverse || rem.reverse) {
+      throw new Error((cat.reverse ? cat.name : rem.name) + ' is reverse-match: its entries are the addresses it does not match, so subtracting would invert it');
+    }
+    return subtractIp(cat, rem);
+  }
+
+
   function optimize(cat, opts) {
     opts = opts || {};
     var before = cat.n, out;
@@ -313,7 +420,7 @@ var Model = (function () {
     key: key, ipKey: ipKey, siteKey: siteKey,
     pick: pick, removeIndices: removeIndices,
     concat: concat, append: append, reverseClash: reverseClash,
-    dedupe: dedupe, foldSite: foldSite, siteMissing: siteMissing, optimize: optimize,
+    dedupe: dedupe, foldSite: foldSite, siteMissing: siteMissing, subtract: subtract, optimize: optimize,
     sort: sort, stats: stats, uniqueName: uniqueName, mergeCats: mergeCats
   };
 })();

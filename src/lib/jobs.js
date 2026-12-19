@@ -37,6 +37,23 @@ var Jobs = (function () {
       }
       case 'catDiff':
         return Diff.catDiff(p.a, p.b, p.mode);
+      case 'table':
+        return { rows: Diff.table(p.files, p.mode) };
+      case 'compare':
+        return Diff.compare(p.sides, p.mode);
+      case 'patch':
+        return { cat: Diff.patch(p.cat, p.del, p.add, p.mode) };
+      case 'match':
+        return {
+          cats: p.pairs.map(function (x) {
+            var out = Diff.match(x.target, x.source, p.mode);
+            return out === x.target ? null : out;
+          })
+        };
+      case 'subtract': {
+        var rev = p.rem.filter(function (c) { return c.reverse; })[0];
+        return Model.subtract(p.cat, rev || Model.concat(p.rem, 'EXCLUDED', p.cat.kind), p.opts);
+      }
       default:
         throw new Error('unknown job: ' + job);
     }

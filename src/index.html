@@ -67,25 +67,35 @@
 
     <section class="pane" id="pane-compare" hidden>
       <div class="bar">
-        <span class="lbl inline">A</span>
-        <select id="cmp-a" class="inp"></select>
-        <button id="cmp-swap" class="btn icon" title="Swap A and B">&#8646;</button>
-        <span class="lbl inline">B</span>
-        <select id="cmp-b" class="inp"></select>
-        <span class="lbl inline">Mode</span>
-        <select id="cmp-mode" class="inp sm">
+        <div id="cmp-sides" class="cmp-sides"></div>
+        <select id="cmp-mode" class="inp sm" title="What counts as a difference">
           <option value="exact">Exact entries</option>
-          <option value="coverage">IP coverage (geoip)</option>
+          <option value="coverage">IP coverage</option>
         </select>
-        <label class="chk-line tight"><input type="checkbox" id="cmp-only-diff" checked><span>differences only</span></label>
-        <button id="cmp-run" class="btn sm primary">Compare</button>
-        <div class="grow"></div>
-        <span id="cmp-summary" class="dim"></span>
       </div>
       <div class="cmp-body">
-        <div id="cmp-cats" class="cmp-cats"></div>
-        <div class="cmp-detail">
-          <div id="cmp-detail-head" class="cmp-detail-head"></div>
+        <div id="cmp-cats" class="cmp-cats" hidden>
+          <div class="cmp-tools">
+            <input id="cmp-nameq" class="inp sm" placeholder="Filter categories" spellcheck="false">
+            <label class="chk-line tight"><input type="checkbox" id="cmp-only-diff" checked><span>differences only</span></label>
+            <button id="cmp-sync" class="btn sm" title="Make one side match another across every listed category">Sync all...</button>
+          </div>
+          <div id="cmp-th" class="ctr cmp-th"></div>
+          <div id="cmp-table" class="list"></div>
+          <div id="cmp-summary" class="cmp-foot"></div>
+        </div>
+        <div id="cmp-hint" class="empty cmp-hint"></div>
+        <div id="cmp-detail" class="cmp-detail" hidden>
+          <div class="cmp-detail-head">
+            <div id="cmp-title" class="cmp-dh"></div>
+            <div class="cmp-filter">
+              <div id="cmp-views" class="tabs"></div>
+              <div id="cmp-need" class="cmp-need"></div>
+              <input id="cmp-q" class="inp sm search" placeholder="Filter entries" spellcheck="false">
+            </div>
+            <div id="cmp-acts" class="cmp-acts"></div>
+          </div>
+          <div id="cmp-none" class="empty" hidden></div>
           <div id="cmp-list" class="list"></div>
         </div>
       </div>
