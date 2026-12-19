@@ -234,6 +234,10 @@ select.inp { cursor: pointer; }
 .ct-n { overflow: hidden; text-overflow: ellipsis; }
 .ct-c { display: flex; justify-content: flex-end; gap: 6px; font-variant-numeric: tabular-nums; overflow: hidden; }
 .cmp-hint { flex: 1 1 auto; padding: 22px; }
+.cmp-setup { flex: 1 1 auto; padding: 16px; overflow: auto; }
+.setup-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 12px; }
+.setup-h { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.setup-cols .pick { max-height: 52vh; }
 .cmp-detail { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
 .cmp-detail-head { border-bottom: 1px solid var(--line); background: var(--panel); }
 .cmp-dh { display: flex; align-items: center; gap: 6px 12px; padding: 8px 10px 0; font-size: 12px; flex-wrap: wrap; }

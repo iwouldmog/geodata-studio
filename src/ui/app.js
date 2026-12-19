@@ -563,6 +563,7 @@ var App = (function () {
         (n && cs.length ? '  ·  ' : '') +
         (cs.length ? fmtN(cs.length) + ' categor' + (cs.length === 1 ? 'y' : 'ies') : '') + ' selected';
       $('#sel-merge').disabled = cs.length < 2;
+      $('#sel-compare').disabled = cs.length < 2 || cs.length > Diff.MAX_SIDES;
       $('#sel-del-e').disabled = !n;
       $('#sel-move').disabled = !n;
       $('#sel-copy').disabled = !n;
@@ -1595,6 +1596,11 @@ var App = (function () {
     $('#sel-copy').onclick = function () { moveOrCopySelected(false); };
     $('#sel-move').onclick = function () { moveOrCopySelected(true); };
     $('#sel-merge').onclick = mergeSelectedCats;
+    $('#sel-compare').onclick = function () {
+      var f = activeFile();
+      compare.categories(f, catSelected().map(function (i) { return f.cats[i].uid; }));
+      setTab('compare');
+    };
     $('#sel-del-c').onclick = deleteSelectedCats;
     $('#sel-clear').onclick = function () {
       clearSel();

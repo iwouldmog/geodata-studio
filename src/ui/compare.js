@@ -59,13 +59,44 @@ function Compare(h) {
   function problem() {
     if (!sides.length) return 'Import a file to compare its categories, or two files to compare them with each other.';
     var dup = sides.some(function (x, i) { return sides.some(function (o, j) { return j < i && o.file === x.file; }); });
-    if (byName() && dup) return 'Two sides are the same file. Pick categories for each side, or load another file.';
-    return null;
+    return byName() && dup ? 'same file' : null;
+  }
+
+  /* Whole files on both sides only make sense when the files differ, so ask for
+     categories right here instead. */
+  function renderSetup() {
+    var box = $('#cmp-setup'), cols = el('div', 'setup-cols'), go = el('button', 'btn primary', 'Compare');
+    var chosen = sides.map(function () { return new Set(); });
+    function ready() { go.disabled = chosen.some(function (c) { return !c.size; }); }
+    box.innerHTML = '';
+    box.appendChild(el('p', 'note', 'Pick what to compare on each side. Ticking several categories combines them. To compare whole files, load another one.'));
+    sides.forEach(function (_, s) {
+      var col = el('div'), head = el('div', 'setup-h');
+      head.appendChild(badge(s));
+      head.appendChild(el('span', 'dim', fileOf(s).name));
+      col.appendChild(head);
+      h.catPicker(col, fileOf(s).cats, chosen[s], ready);
+      cols.appendChild(col);
+    });
+    go.onclick = function () {
+      sides.forEach(function (x, s) { x.cats = Array.from(chosen[s]); x.hand = true; });
+      refresh();
+    };
+    ready();
+    box.appendChild(cols);
+    box.appendChild(go);
+  }
+
+  /* One side per category of one file. Runs when the tab is next shown. */
+  function categories(f, uids) {
+    sides = uids.map(function (u) { var x = newSide(f.id); x.cats = [u]; x.hand = true; return x; });
+    need = []; view = 'diff'; into = 0; from = 1;
+    stale = true;
   }
 
   function sideLabel(s) {
     var x = sides[s];
-    if (!x.cats) return byName() ? 'All, by name' : 'All, combined';
+    if (!x.cats) return byName() ? 'All categories' : 'All, combined';
     var c = catsOf(s);
     return c[0].name + (c.length > 1 ? ' + ' + (c.length - 1) : '');
   }
@@ -94,7 +125,7 @@ function Compare(h) {
         refresh();
       };
       chip.appendChild(fs);
-      var cb = el('button', 'btn sm side-cats', sideLabel(s));
+      var cb = el('button', 'btn sm side-cats', sideLabel(s) + ' ▾');
       cb.title = x.cats ? catsOf(s).map(function (c) { return c.name; }).join(' + ') : 'Choose categories';
       cb.onclick = function () { pickCats(s); };
       chip.appendChild(cb);
@@ -121,7 +152,7 @@ function Compare(h) {
         n.hand = true;
         sides.push(n);
         refresh();
-        if (problem()) pickCats(sides.length - 1);
+        if (!byName()) pickCats(sides.length - 1);
       };
       box.appendChild(add);
     }
@@ -180,7 +211,13 @@ function Compare(h) {
     renderSides();
     sel.clear(); anchor = -1;
     var p = problem();
-    if (p) { rows = null; res = null; render(); $('#cmp-hint').textContent = p; return; }
+    if (p) {
+      rows = null; res = null;
+      render();
+      if (sides.length) { $('#cmp-hint').hidden = true; $('#cmp-setup').hidden = false; renderSetup(); }
+      else $('#cmp-hint').textContent = p;
+      return;
+    }
     if (!byName()) {
       rows = null;
       return load(my, sides.map(function (_, s) { return catsOf(s); }), true);
@@ -228,6 +265,7 @@ function Compare(h) {
 
   function render(keep) {
     $('#cmp-detail').inert = false;
+    $('#cmp-setup').hidden = true;
     $('#cmp-cats').hidden = !rows;
     $('#cmp-hint').hidden = !!res;
     $('#cmp-detail').hidden = !res;
@@ -731,5 +769,5 @@ function Compare(h) {
     qt = setTimeout(function () { q = v; if (res) reView(); }, 120);
   };
 
-  return { changed: changed, show: show, clearSel: clearSel };
+  return { changed: changed, show: show, categories: categories, clearSel: clearSel };
 }

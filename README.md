@@ -154,6 +154,8 @@ combined set. Sides may come from the same file. Results update as you change th
 
 - Whole files are paired by category name, in a table you can filter, sort and narrow to
   differences. A category missing on one side can be paired with one of another name.
+- With one file open, the tab asks which categories to compare. Or tick two to six categories in
+  Browse and press *Compare categories*.
 - As soon as one side has categories picked, the sides are compared directly, and a side left on
   *all* means everything in that file combined.
 
